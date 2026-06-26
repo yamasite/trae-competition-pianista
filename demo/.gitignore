@@ -1,0 +1,30 @@
+# macOS
+.DS_Store
+
+# Xcode user-local 文件（含 Scheme 环境变量、断点、最近打开记录等）
+# Scheme 默认就在 xcuserdata/ 里，所以你填进 Scheme 的 PIANISTA_VLM_KEY
+# 永远不会被提交到 Git。
+xcuserdata/
+*.xcuserstate
+*.xcuserdatad/
+
+# Xcode build & DerivedData
+build/
+DerivedData/
+*.xcworkspace/xcuserdata/
+
+# 如果你改用 .env / .xcconfig 注入 key，这两类文件也不要入库
+.env
+.env.*
+Secrets.xcconfig
+*.secrets.xcconfig
+
+# Swift / SPM
+.swiftpm/
+Package.resolved
+.build/
+
+# 临时与备份
+*.swp
+*.bak
+*~
