@@ -8,21 +8,47 @@ struct KeyboardLayout {
     let leftEdgeWorld: SIMD3<Float>
     /// 最右白键的右边缘在世界中的位置
     let rightEdgeWorld: SIMD3<Float>
-    /// 中央 C（MIDI 60）的世界位置；若 VLM 无法识别则为 nil（fallback 用中点）
+    /// 中央 C（MIDI 60）的世界位置；若 VLM 无法识别则为 nil（fallback 用中点)
     let centerCWorld: SIMD3<Float>?
+    /// C5（MIDI 72，比中央 C 高一个八度）的世界位置。
+    /// 若 VLM 能给出，pitch 就用 (C5-C4)/7 精算——比 (width/whiteKeyCount) 稳得多。
+    let octaveUpCWorld: SIMD3<Float>?
     /// 可见白键数量
     let whiteKeyCount: Int
+    /// 键盘前后边的间距（米）——从 4 角推出的"白键长度"实测值。
+    /// 用来让 lane 视觉长度跟着琴实际尺寸走（标准 14cm、迷你 7cm、玩具 5cm 都能贴合）。
+    let keyboardDepth: Float
     /// 琴面所在平面的世界变换（用于后续把音符锚到正确高度）
     let planeTransform: simd_float4x4
 
-    /// 单个白键的世界宽度（米）
+    /// 单个白键的世界宽度（米）。优先用 C4↔C5 的实测距离 / 7 个白键间隔，
+    /// 否则退回 整体宽度 / whiteKeyCount（VLM 数白键容易错 ±1）。
     var whiteKeyPitch: Float {
+        if let c4 = centerCWorld, let c5 = octaveUpCWorld {
+            // 沿琴键左右方向投影：避免 VLM 给的两个 C 在深度方向有抖动
+            let projected = abs(simd_dot(c5 - c4, lateralAxisFromEdges))
+            if projected > 0.02 {  // 至少 2cm，过滤掉 VLM 两个点重叠的退化情况
+                return projected / 7.0
+            }
+        }
         let total = simd_distance(leftEdgeWorld, rightEdgeWorld)
         return total / Float(max(whiteKeyCount, 1))
     }
 
-    /// 键盘沿"长边"的单位方向向量（左 → 右）
+    /// 键盘沿"长边"的单位方向向量（左 → 右）。
+    /// 优先用 C4→C5 这条"两黑键组之间"的方向——比四角连线更稳（VLM 找黑键组比找键盘外框靠谱）。
+    /// 只在 C4/C5 之一缺失时退回 leftEdge→rightEdge。
     var lateralAxis: SIMD3<Float> {
+        if let c4 = centerCWorld, let c5 = octaveUpCWorld {
+            let v = c5 - c4
+            let len = simd_length(v)
+            if len > 0.02 { return v / len }
+        }
+        return lateralAxisFromEdges
+    }
+
+    /// 单纯从四角推出的左右方向——给 pitch 计算和 lateralAxis 自身做兜底用。
+    private var lateralAxisFromEdges: SIMD3<Float> {
         let v = rightEdgeWorld - leftEdgeWorld
         let len = simd_length(v)
         return len > 0 ? v / len : SIMD3<Float>(1, 0, 0)

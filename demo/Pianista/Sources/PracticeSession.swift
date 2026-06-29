@@ -19,6 +19,8 @@ struct ChartNote: Identifiable {
     let durationBeats: Double // 时值，单位拍。0.25 = 十六分音符，1 = 四分音符，2 = 二分音符
     let midi: UInt8           // MIDI 音高
     var judged: Judgement?
+    /// 判定发生的曲内时刻（秒）。AR 命中爆点按 lane 查最近被判定的音符要用。
+    var judgedAt: TimeInterval?
     /// 长音的持续判定：用户按下时刻（相对曲首秒数），nil = 未按
     var heldFrom: TimeInterval?
     /// 长音的松开时刻，nil = 仍在按 / 未按
@@ -29,6 +31,14 @@ struct ChartNote: Identifiable {
 
 enum Judgement: String {
     case perfect, good, miss
+}
+
+/// 播放模式
+enum PlayMode: String, CaseIterable {
+    /// 节奏自走，跟不上就 miss——默认模式（演奏体验）
+    case freeFlow
+    /// 谱面在每个未判定音符的判定窗口入口冻结，直到对应的键被按下才继续——教学/启蒙模式
+    case waitForInput
 }
 
 /// 长音的持续质量
@@ -62,6 +72,12 @@ final class PracticeSession: ObservableObject {
     @Published private(set) var isPlaying: Bool = false
     @Published private(set) var isFinished: Bool = false
     @Published var metronomeEnabled: Bool = true
+    /// 播放模式：自由流（默认）/ 等待输入（教学）
+    @Published var playMode: PlayMode = .freeFlow
+    /// 播放速度倍率：0.5 / 0.75 / 1.0
+    @Published var playbackSpeed: Double = 1.0
+    /// 指法提示：在 lane 上方显示 1~5 的手指编号；只在 lanes.count <= 5 时有效
+    @Published var fingeringEnabled: Bool = false
 
     // MARK: - 节奏参数（随曲目变化）
     @Published var bpm: Double = 100
@@ -78,11 +94,21 @@ final class PracticeSession: ObservableObject {
     var secondsPerBeat: TimeInterval { 60.0 / bpm }
     var noteFallDuration: TimeInterval { noteFallBeats * secondsPerBeat }
 
+    /// 指法提示是否可显示：超过 5 条 lane 时无法用单手 1-5 指映射，自动失效
+    var canShowFingering: Bool { lanes.count <= 5 }
+    /// 给某条 lane 分配的手指编号（1=拇指 … 5=小指）。
+    /// 简单的"右手五指位"映射：lane 0~4 ↔ 拇指~小指，与 C 大调五指基础位一致。
+    func fingerNumber(for lane: Int) -> Int? {
+        guard canShowFingering, lanes.indices.contains(lane) else { return nil }
+        return lane + 1
+    }
+
     func beatsToSeconds(_ beats: Double) -> TimeInterval { beats * secondsPerBeat }
 
     // MARK: - 内部
-    private var startMediaTime: TimeInterval = 0
-    private var pausedAtElapsed: TimeInterval = 0
+    /// 累加式时钟：上次 tick 的真实时刻；elapsed 由 (now - previousTickAt) * playbackSpeed 累加。
+    /// 这种实现让 playbackSpeed 切换、waitForInput 冻结、暂停/恢复都只是改写"时间增量"，互不耦合。
+    private var previousTickAt: TimeInterval = 0
     private var clockRunning = false
     private var displayLink: CADisplayLink?
     private var midi: MIDIInput?
@@ -106,7 +132,7 @@ final class PracticeSession: ObservableObject {
         missCount = 0
         lastJudgement = nil
         clockRunning = false
-        pausedAtElapsed = 0
+        previousTickAt = 0
         lastTickedBeatIndex = -1
         loadChart()
 
@@ -133,12 +159,8 @@ final class PracticeSession: ObservableObject {
             // 曲已结束后再按播放 = 从头开始
             resetProgress()
         }
-        if pausedAtElapsed > 0 {
-            startMediaTime = CACurrentMediaTime() - pausedAtElapsed
-            pausedAtElapsed = 0
-        } else {
-            startMediaTime = CACurrentMediaTime()
-        }
+        // 累加式时钟：dt 从"现在"开始计，elapsed 维持不变即可继续
+        previousTickAt = CACurrentMediaTime()
         clockRunning = true
         isPlaying = true
         isFinished = false
@@ -146,7 +168,6 @@ final class PracticeSession: ObservableObject {
 
     func pauseChartClock() {
         guard clockRunning else { return }
-        pausedAtElapsed = elapsed
         clockRunning = false
         isPlaying = false
     }
@@ -156,7 +177,7 @@ final class PracticeSession: ObservableObject {
         clockRunning = false
         isPlaying = false
         isFinished = false
-        pausedAtElapsed = 0
+        previousTickAt = 0
         elapsed = 0
         currentBeat = 0
         combo = 0
@@ -184,7 +205,23 @@ final class PracticeSession: ObservableObject {
 
     private func tick() {
         guard clockRunning else { return }
-        elapsed = CACurrentMediaTime() - startMediaTime
+        let now = CACurrentMediaTime()
+        // dt 是"曲内时间"的增量：受 playbackSpeed 缩放；CADisplayLink 第一帧 previousTickAt 已在
+        // startChartClock 里初始化，所以这里不会出现巨大跳变。
+        let realDt = max(0, now - previousTickAt)
+        previousTickAt = now
+        var nextElapsed = elapsed + realDt * playbackSpeed
+
+        // 等待输入模式：在每个未判定音符的"判定窗口入口"处冻结时钟，直到对应键被按下
+        // 入口 = 目标时刻 - perfectWindow * 0.5（提前半个 perfect 窗就停住，让玩家看清要按哪个键）
+        // guard `entry >= elapsed` 避免向后跳：如果已经过了某个 miss，时钟照常向前流，不会倒回去
+        if playMode == .waitForInput,
+           let entry = nextWaitGate(),
+           entry > elapsed {
+            nextElapsed = min(nextElapsed, entry)
+        }
+
+        elapsed = nextElapsed
         currentBeat = elapsed / secondsPerBeat
 
         // 节拍器：跨过整数拍时发声
@@ -198,10 +235,12 @@ final class PracticeSession: ObservableObject {
         }
 
         // 超时漏判 + 长音超时收尾
+        // 等待模式下，elapsed 被卡在判定窗口入口，正好不会触发 miss（goodWindow 外才 miss）
         for index in notes.indices where notes[index].judged == nil {
             let dt = elapsed - beatsToSeconds(notes[index].beat + leadInBeats)
             if dt > goodWindow {
                 notes[index].judged = .miss
+                notes[index].judgedAt = elapsed
                 missCount += 1
                 combo = 0
                 lastJudgement = .miss
@@ -230,12 +269,22 @@ final class PracticeSession: ObservableObject {
         }
     }
 
+    /// 等待输入模式下：返回下一个未判定音符的"判定窗口入口"（曲内秒数）。
+    /// 入口提前 perfectWindow * 0.5 —— 让玩家看到音符停在轨道底部、清楚要按哪个键。
+    /// nil = 所有音符已判定，时钟可自由前进。
+    private func nextWaitGate() -> TimeInterval? {
+        for note in notes where note.judged == nil {
+            let hitTime = beatsToSeconds(note.beat + leadInBeats)
+            return hitTime - perfectWindow * 0.5
+        }
+        return nil
+    }
+
     /// 曲终：停止时钟、保留进度与统计、置 isFinished
     private func finishSong() {
         clockRunning = false
         isPlaying = false
         isFinished = true
-        pausedAtElapsed = 0
     }
 
     // MARK: - 手动按键（屏幕模拟键：模拟一次"按住目标时值"的完整 on+off）
@@ -247,14 +296,17 @@ final class PracticeSession: ObservableObject {
         handleHit(KeyHit(midi: midi, timestamp: onTime, isOn: true))
 
         // 找到刚刚被命中的音符（它有 heldFrom），按其目标时值后释放；否则给个默认 0.3s
+        // 注意：DispatchQueue 用的是"墙钟"时间，所以这里要除以 playbackSpeed —— 0.5x 速度下，
+        // 谱面里 1 拍 = 60/bpm 秒"曲内时间"，但实际等待要 (60/bpm) / 0.5 秒"墙钟时间"才能跨过。
         let targetSec: TimeInterval
         if let note = notes.last(where: { $0.midi == midi && $0.heldFrom != nil && $0.releasedAt == nil }) {
             targetSec = beatsToSeconds(note.durationBeats)
         } else {
             targetSec = 0.3
         }
+        let wallClockWait = targetSec / max(playbackSpeed, 0.01)
         let captureMidi = midi
-        DispatchQueue.main.asyncAfter(deadline: .now() + targetSec) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + wallClockWait) { [weak self] in
             guard let self else { return }
             self.handleHit(KeyHit(midi: captureMidi,
                                   timestamp: CACurrentMediaTime(),
@@ -279,14 +331,21 @@ final class PracticeSession: ObservableObject {
 
     private func handleHit(_ hit: KeyHit) {
         guard clockRunning else { return }
-        let nowSeconds = hit.timestamp - startMediaTime
+        // 累加式时钟下，把"墙钟 hit.timestamp"反算成"曲内秒"：
+        //   wallElapsed = now_wall - previousTickAt（这一帧已经流过的墙钟秒）
+        //   hit 在多久之前发生 = now_wall - hit.timestamp
+        //   于是 hit 时刻的曲内秒 = elapsed + (hit.timestamp - now_wall) * playbackSpeed
+        // 实际 hit 几乎总是"刚刚发生"，所以这个修正只在毫秒级，但保留它可以让 MIDI 在
+        // CPU 卡顿下也精确判定。
+        let nowWall = CACurrentMediaTime()
+        let songSeconds = elapsed + (hit.timestamp - nowWall) * playbackSpeed
 
         if hit.isOn {
             if soundEnabled { synth.noteOn(midi: hit.midi) }
-            handleNoteOn(midi: hit.midi, nowSeconds: nowSeconds)
+            handleNoteOn(midi: hit.midi, nowSeconds: songSeconds)
         } else {
             if soundEnabled { synth.noteOff(midi: hit.midi) }
-            handleNoteOff(midi: hit.midi, nowSeconds: nowSeconds)
+            handleNoteOff(midi: hit.midi, nowSeconds: songSeconds)
         }
     }
 
@@ -311,6 +370,7 @@ final class PracticeSession: ObservableObject {
 
         let judgement: Judgement = delta <= perfectWindow ? .perfect : .good
         notes[idx].judged = judgement
+        notes[idx].judgedAt = elapsed
         notes[idx].heldFrom = nowSeconds
 
         switch judgement {
@@ -380,7 +440,7 @@ final class PracticeSession: ObservableObject {
         clockRunning = false
         isPlaying = false
         isFinished = false
-        pausedAtElapsed = 0
+        previousTickAt = 0
         lastTickedBeatIndex = -1
         // 之前在播 → 立即从头开始新曲目
         if wasPlaying {

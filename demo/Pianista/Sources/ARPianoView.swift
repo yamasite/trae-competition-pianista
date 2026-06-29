@@ -56,6 +56,9 @@ struct ARPianoView: UIViewRepresentable {
         private var planeAnchor: ARPlaneAnchor?
         private var anchorEntity: AnchorEntity?
         private var laneEntities: [ModelEntity] = []
+        /// 每条 lane 对应的指法数字 entity（lane 索引一一对应）。安装 lane 时一并生成，
+        /// 由 `updateLaneHighlights` 根据 `session.fingeringEnabled` 切换 isEnabled。
+        private var fingeringEntities: [ModelEntity] = []
         private var noteEntities: [UUID: ModelEntity] = [:]
         private var cancellables: Set<AnyCancellable> = []
         private var captureInFlight = false
@@ -88,6 +91,12 @@ struct ARPianoView: UIViewRepresentable {
                 .sink { [weak self] _ in self?.refresh() }
                 .store(in: &cancellables)
 
+            // 指尖移动也驱动 lane 高亮刷新（hover echo 才能在不按下时也亮起）
+            fingerTracker.$fingerObservations
+                .receive(on: RunLoop.main)
+                .sink { [weak self] _ in self?.refresh() }
+                .store(in: &cancellables)
+
             // 切歌时如果已有 layout，按新 lanes 重建引导带（数量/位置随曲目变）
             session.$currentSong
                 .dropFirst()
@@ -114,6 +123,7 @@ struct ARPianoView: UIViewRepresentable {
             anchorEntity?.removeFromParent()
             anchorEntity = nil
             laneEntities.removeAll()
+            fingeringEntities.removeAll()
             noteEntities.removeAll()
             fingerTracker.onPress = nil
             fingerTracker.onRelease = nil
@@ -145,8 +155,14 @@ struct ARPianoView: UIViewRepresentable {
 
             Task { [weak self] in
                 guard let self else { return }
+                #if DEBUG
+                print("[VLM] sending request to Ark…")
+                #endif
                 do {
                     let observation = try await self.calibrator.detectKeyboard(in: snapshot)
+                    #if DEBUG
+                    print("[VLM] got observation: corners=\(observation.corners.count)")
+                    #endif
                     await MainActor.run {
                         self.applyCalibration(observation: observation,
                                               frame: frame,
@@ -155,6 +171,9 @@ struct ARPianoView: UIViewRepresentable {
                                               plane: plane)
                     }
                 } catch {
+                    #if DEBUG
+                    print("[VLM] failed: \(error.localizedDescription)")
+                    #endif
                     await MainActor.run {
                         self.captureInFlight = false
                         self.calibration.failCapture(reason: error.localizedDescription)
@@ -251,7 +270,22 @@ struct ARPianoView: UIViewRepresentable {
             let leftEdge = (topLeft + bottomLeft) * 0.5
             let rightEdge = (topRight + bottomRight) * 0.5
 
+            // 前后边中点 → 键盘实际深度（白键的"长边"长度），让 lane 视觉跟随真实琴尺寸
+            let frontMid = (bottomLeft + bottomRight) * 0.5
+            let backMid = (topLeft + topRight) * 0.5
+            let keyboardDepth = max(simd_distance(frontMid, backMid), 0.04)  // 至少 4cm 兜底
+
             let centerC: SIMD3<Float>? = observation.centerC.flatMap { norm in
+                let viewPoint = CGPoint(x: norm.x * viewSize.width,
+                                        y: norm.y * viewSize.height)
+                return unproject(viewPoint,
+                                 viewSize: viewSize,
+                                 orientation: orientation,
+                                 frame: frame,
+                                 plane: plane)
+            }
+
+            let octaveUpC: SIMD3<Float>? = observation.octaveUpC.flatMap { norm in
                 let viewPoint = CGPoint(x: norm.x * viewSize.width,
                                         y: norm.y * viewSize.height)
                 return unproject(viewPoint,
@@ -265,9 +299,18 @@ struct ARPianoView: UIViewRepresentable {
                 leftEdgeWorld: leftEdge,
                 rightEdgeWorld: rightEdge,
                 centerCWorld: centerC,
+                octaveUpCWorld: octaveUpC,
                 whiteKeyCount: observation.whiteKeyCount,
+                keyboardDepth: keyboardDepth,
                 planeTransform: plane.transform
             )
+
+            #if DEBUG
+            let c4Tag = centerC != nil ? "✓" : "✗"
+            let c5Tag = octaveUpC != nil ? "✓" : "✗"
+            let fallbackPitch = simd_distance(leftEdge, rightEdge) / Float(max(observation.whiteKeyCount, 1))
+            print("[VLM] layout: C4=\(c4Tag) C5=\(c5Tag) whiteKeys=\(observation.whiteKeyCount) pitch=\(layout.whiteKeyPitch)m depth=\(keyboardDepth)m (fallback pitch=\(fallbackPitch)m)")
+            #endif
 
             installLanes(for: layout)
             calibration.finishCapture(layout: layout)
@@ -279,6 +322,7 @@ struct ARPianoView: UIViewRepresentable {
             guard let view = arView else { return }
             anchorEntity?.removeFromParent()
             laneEntities.removeAll()
+            fingeringEntities.removeAll()
             noteEntities.removeAll()
 
             // 把锚点固定到 layout.planeTransform 的原点；后续位置都用世界坐标设置
@@ -286,19 +330,115 @@ struct ARPianoView: UIViewRepresentable {
             view.scene.addAnchor(anchor)
 
             let pitch = layout.whiteKeyPitch
-            for midi in lanesMIDI {
+            // 让 lane 视觉跟随实际白键长度（迷你/玩具/标准琴都贴合），并留一点边距避免盖到键盘外壳
+            let laneDepth = layout.keyboardDepth * 0.85
+            // ARKit 给水平面的 transform 是任意 yaw 旋转的（plane.local X/Z 跟琴键左右方向无关）。
+            // 这里算出"X=lateralAxis, Y=平面法线, Z=depthAxis"相对于 anchor 局部的旋转，
+            // 让 box 的宽边真正沿着琴键长方向。
+            let laneOrientation = Self.localOrientation(for: layout)
+            #if DEBUG
+            let span = simd_distance(layout.leftEdgeWorld, layout.rightEdgeWorld)
+            print("[VLM] installLanes pitch=\(pitch)m span=\(span)m whiteKeys=\(layout.whiteKeyCount) lanes=\(lanesMIDI.count) laneDepth=\(laneDepth)m")
+            #endif
+            for (laneIdx, midi) in lanesMIDI.enumerated() {
                 let world = layout.worldPosition(forWhiteKey: midi)
                 let lane = ModelEntity(
-                    mesh: .generateBox(size: SIMD3<Float>(pitch * 0.85, 0.001, 0.18),
+                    mesh: .generateBox(size: SIMD3<Float>(pitch * 0.85, 0.001, laneDepth),
                                        cornerRadius: 0.005),
-                    materials: [UnlitMaterial(color: UIColor(white: 1, alpha: 0.22))]
+                    materials: [UnlitMaterial(color: UIColor(white: 1, alpha: 0.85))]
                 )
                 lane.position = anchor.convert(position: world, from: nil) + SIMD3(0, 0.002, 0)
+                lane.orientation = laneOrientation
                 anchor.addChild(lane)
                 laneEntities.append(lane)
+
+                // 指法 1-5：放在 lane 上方靠近玩家一侧的位置，平躺贴在琴面上
+                // generateText 默认在 XY 平面挤出 Z 厚度；用 -90° 绕 X 让"字面"朝上
+                let fingerEntity = makeFingeringEntity(forLane: laneIdx,
+                                                       pitch: pitch,
+                                                       laneDepth: laneDepth)
+                fingerEntity.isEnabled = session.fingeringEnabled && session.canShowFingering
+                lane.addChild(fingerEntity)
+                fingeringEntities.append(fingerEntity)
             }
+            #if DEBUG
+            if let first = laneEntities.first {
+                print("[VLM] first lane local=\(first.position) orient=\(laneOrientation.vector)")
+            }
+            #endif
 
             anchorEntity = anchor
+        }
+
+        /// 生成"1~5 指法数字"的 3D 文字 entity，挂在 lane 子节点（继承 lane 的位置/朝向）。
+        /// 返回时已经把字面摆平（朝上），并平移到 lane 靠近玩家一侧的 1/3 处——
+        /// 让数字落在白键前段（玩家手指真实落点附近），既不挡音符又方便看。
+        private func makeFingeringEntity(forLane laneIdx: Int,
+                                         pitch: Float,
+                                         laneDepth: Float) -> ModelEntity {
+            let finger = session.fingerNumber(for: laneIdx) ?? (laneIdx + 1)
+            // 字高 ≈ 白键宽的 60%（再小就看不清，再大就遮住 lane）
+            let fontSize = CGFloat(pitch * 0.6)
+            let mesh = MeshResource.generateText(
+                "\(finger)",
+                extrusionDepth: 0.0008,
+                font: .systemFont(ofSize: fontSize, weight: .black),
+                containerFrame: .zero,
+                alignment: .center,
+                lineBreakMode: .byTruncatingTail
+            )
+            let entity = ModelEntity(mesh: mesh,
+                                     materials: [UnlitMaterial(color: Self.fingerColor(forLane: laneIdx))])
+            // generateText 的 bounds 原点在左下，居中需要把它平移
+            let bounds = mesh.bounds
+            let center = bounds.center
+            // 1. 把文字本地原点平移到几何中心（这样旋转/位移以"字心"为锚）
+            // 2. -90° 绕 X，让 XY 字面平躺到 lane 表面（XZ 平面）
+            // 3. 略抬高 1.5mm 避免和 lane 同面 z-fight
+            // 4. 沿 lane 的"深度"方向（local Z）推到玩家身侧 +laneDepth*0.32
+            //    （lane 局部坐标里 +Z 是 depthAxis；琴键长方向 ≈ 玩家身侧 → 琴体内侧，
+            //     具体哪一向取决于 localOrientation 的右手系结果，但因为我们用对称矩形就不挑边）
+            entity.transform.translation = SIMD3<Float>(-center.x, 0.0015, laneDepth * 0.32 - center.y)
+            entity.orientation = simd_quatf(angle: -.pi / 2, axis: SIMD3<Float>(1, 0, 0))
+            return entity
+        }
+
+        private static func fingerColor(forLane laneIdx: Int) -> UIColor {
+            // 1=拇指(粉) 2=食指(橙) 3=中指(黄) 4=无名(蓝) 5=小指(紫)——糖果色系
+            switch laneIdx {
+            case 0: return UIColor(red: 0.98, green: 0.45, blue: 0.65, alpha: 1)
+            case 1: return UIColor(red: 1.0,  green: 0.62, blue: 0.32, alpha: 1)
+            case 2: return UIColor(red: 1.0,  green: 0.82, blue: 0.25, alpha: 1)
+            case 3: return UIColor(red: 0.35, green: 0.65, blue: 1.0,  alpha: 1)
+            default: return UIColor(red: 0.70, green: 0.45, blue: 1.0,  alpha: 1)
+            }
+        }
+
+        /// 计算"X = lateralAxis、Y = 平面法线、Z = depthAxis"相对于 anchor（planeTransform）的局部旋转。
+        /// 直接给 ModelEntity.orientation 用——这样 generateBox 的 X 边就真的沿着琴键左右方向，
+        /// Z 边就沿着琴键长度方向，而不是 ARKit 给平面随便挑的 yaw。
+        private static func localOrientation(for layout: KeyboardLayout) -> simd_quatf {
+            let pt = layout.planeTransform
+            let yWorld = SIMD3<Float>(pt.columns.1.x, pt.columns.1.y, pt.columns.1.z)
+            let yLen = simd_length(yWorld)
+            let yAxis = yLen > 0 ? yWorld / yLen : SIMD3<Float>(0, 1, 0)
+            let xAxis = simd_normalize(layout.lateralAxis)
+            // 右手系：X × Y = Z；这里的 Z 是"沿琴键长方向"的某一向（具体朝向不重要，box 对称）
+            var zAxis = simd_cross(xAxis, yAxis)
+            let zLen = simd_length(zAxis)
+            zAxis = zLen > 0 ? zAxis / zLen : SIMD3<Float>(0, 0, 1)
+            // 再正交化 Y，防止 lateralAxis 与 yAxis 不严格垂直
+            let yFinal = simd_normalize(simd_cross(zAxis, xAxis))
+            let worldRotMat = simd_float3x3(columns: (xAxis, yFinal, zAxis))
+            let worldRot = simd_quatf(worldRotMat)
+
+            let anchorRotMat = simd_float3x3(columns: (
+                SIMD3<Float>(pt.columns.0.x, pt.columns.0.y, pt.columns.0.z),
+                SIMD3<Float>(pt.columns.1.x, pt.columns.1.y, pt.columns.1.z),
+                SIMD3<Float>(pt.columns.2.x, pt.columns.2.y, pt.columns.2.z)
+            ))
+            let anchorRot = simd_quatf(anchorRotMat)
+            return anchorRot.inverse * worldRot
         }
 
         // MARK: - 每帧同步音符
@@ -307,6 +447,17 @@ struct ARPianoView: UIViewRepresentable {
             guard let anchor = anchorEntity, let layout = calibration.layout else { return }
 
             let visible = session.visibleNotes()
+            #if DEBUG
+            if visible.isEmpty {
+                // 一旦校准完毕，正常应该立刻看到 noteFallDuration 内的音符。
+                // 持续 empty = chart clock 没启动 / 谱面为空 / leadIn 太长。
+                struct Once { nonisolated(unsafe) static var logged = false }
+                if !Once.logged {
+                    Once.logged = true
+                    print("[VLM] refresh: visibleNotes empty (isPlaying=\(session.isPlaying) elapsed=\(session.elapsed) notes=\(session.notes.count))")
+                }
+            }
+            #endif
             let visibleIDs = Set(visible.map { $0.note.id })
             for (id, entity) in noteEntities where !visibleIDs.contains(id) {
                 entity.removeFromParent()
@@ -351,13 +502,80 @@ struct ARPianoView: UIViewRepresentable {
 
         private func updateLaneHighlights() {
             guard !laneEntities.isEmpty else { return }
-            let upcomingLane = session.visibleNotes()
-                .filter { $0.note.judged == nil }
-                .max(by: { $0.progress < $1.progress })?
-                .lane
+            let now = session.elapsed
+
+            // C. 指尖悬停在哪条 lane 上方？（不必按下，hover 就亮）
+            //    复用 FingerTracker 反查出的 MIDI——只要它落在 session.lanes 范围里就算这条 lane
+            let hoveredLanes: Set<Int> = Set(fingerTracker.fingerObservations.compactMap { obs in
+                guard let obs, let midi = obs.midi else { return nil }
+                return lanesMIDI.firstIndex(of: midi)
+            })
+
+            // B. 每条 lane 取"最临近判定线的未判定音符"的 progress，作为"接近度"
+            var proximityByLane: [Int: Double] = [:]
+            for item in session.visibleNotes() where item.note.judged == nil {
+                let current = proximityByLane[item.lane] ?? 0
+                proximityByLane[item.lane] = max(current, item.progress)
+            }
+
+            // A. 每条 lane 找出最近 0.45s 内被判定的音符，提供 (judgement, 残留强度 0~1)
+            //    通过 ChartNote.judgedAt 反查——比单一 session.lastJudgement 更精确（能区分多条 lane 同帧命中）
+            var flashByLane: [Int: (Judgement, Double)] = [:]
+            let flashDuration: TimeInterval = 0.45
+            for note in session.notes {
+                guard let j = note.judged, let at = note.judgedAt else { continue }
+                let age = now - at
+                guard age >= 0, age < flashDuration,
+                      let lane = lanesMIDI.firstIndex(of: note.midi) else { continue }
+                let strength = 1.0 - age / flashDuration
+                if let existing = flashByLane[lane], existing.1 >= strength { continue }
+                flashByLane[lane] = (j, strength)
+            }
+
             for (idx, lane) in laneEntities.enumerated() {
-                let alpha: CGFloat = idx == upcomingLane ? 0.6 : 0.22
-                lane.model?.materials = [UnlitMaterial(color: UIColor(white: 1, alpha: alpha))]
+                let proximity = proximityByLane[idx] ?? 0
+                let isHovered = hoveredLanes.contains(idx)
+                let flash = flashByLane[idx]
+
+                var color = UIColor(white: 1, alpha: 1)
+                var alpha: CGFloat = 0.30
+
+                // B. 接近：progress ∈ [0.55, 1.0] 时把 alpha 从 0.30 抬到 0.90
+                if proximity > 0.55 {
+                    let t = min(1.0, (proximity - 0.55) / 0.45)
+                    alpha = 0.30 + CGFloat(t) * 0.60
+                }
+
+                // C. 指尖悬停：转蓝调，alpha 不低于 0.75
+                if isHovered {
+                    color = UIColor(red: 0.45, green: 0.80, blue: 1.0, alpha: 1)
+                    alpha = max(alpha, 0.75)
+                }
+
+                // A. 命中爆点：判定色压过其它，残留强度驱动 alpha + Y 缩放（lane 被"顶起来"）
+                var pulseY: Float = 1.0
+                if let (j, t) = flash {
+                    switch j {
+                    case .perfect: color = UIColor(red: 0.40, green: 0.95, blue: 0.55, alpha: 1)
+                    case .good:    color = UIColor(red: 1.0,  green: 0.85, blue: 0.30, alpha: 1)
+                    case .miss:    color = UIColor(red: 1.0,  green: 0.45, blue: 0.45, alpha: 1)
+                    }
+                    alpha = 0.6 + CGFloat(t) * 0.4
+                    // lane 厚度 0.001m，scale.y = 25 → 抬到 ≈ 2.5cm，命中那一刻像键被按响后浮起来
+                    pulseY = 1.0 + Float(t) * 24
+                }
+                lane.scale.y = pulseY
+                lane.model?.materials = [UnlitMaterial(color: color.withAlphaComponent(alpha))]
+            }
+
+            // F. 指法数字：只在用户开启 + lanes 数量 <= 5 时可见。
+            //    切换是廉价的 isEnabled flag，不需要重建 entity。
+            let showFingering = session.fingeringEnabled && session.canShowFingering
+            for (idx, entity) in fingeringEntities.enumerated() {
+                if entity.isEnabled != showFingering {
+                    entity.isEnabled = showFingering
+                }
+                _ = idx
             }
         }
 

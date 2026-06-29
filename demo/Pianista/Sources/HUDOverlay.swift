@@ -619,6 +619,87 @@ struct HUDOverlay: View {
         .candyCard(fill: .white, radius: 16, shadow: false)
     }
 
+    /// 等待模式 + 速度切换 + 指法提示：教学场景"按对再走" + 三档慢速 0.5/0.75/1× + 1-5 指法编号。
+    /// 三个都是 PracticeSession 的 @Published 属性——直接绑定，逻辑由 tick() / ARPianoView 消费。
+    private var practiceControls: some View {
+        HStack(spacing: 8) {
+            // 模式切换：自由流 ↔ 等待输入
+            Button {
+                session.playMode = (session.playMode == .freeFlow) ? .waitForInput : .freeFlow
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: session.playMode == .waitForInput
+                          ? "hand.tap.fill" : "music.note.list")
+                        .font(.system(size: 12, weight: .black))
+                    Text(session.playMode == .waitForInput ? "等候" : "自由")
+                        .font(.candy(12, .black))
+                }
+                .foregroundStyle(.white)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(Capsule().fill(session.playMode == .waitForInput
+                                           ? Candy.grape : Candy.sky))
+                .overlay(Capsule().stroke(Candy.ink, lineWidth: 2))
+            }
+            .buttonStyle(.plain)
+
+            // 速度三档
+            HStack(spacing: 3) {
+                speedChip(0.5)
+                speedChip(0.75)
+                speedChip(1.0)
+            }
+            .padding(3)
+            .background(Capsule().fill(Candy.creamDeep))
+            .overlay(Capsule().stroke(Candy.ink, lineWidth: 2))
+
+            // 指法 1-5：超过 5 个 lane 时 canShowFingering=false，按钮置灰禁用
+            Button {
+                if session.canShowFingering {
+                    session.fingeringEnabled.toggle()
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "hand.raised.fingers.spread.fill")
+                        .font(.system(size: 12, weight: .black))
+                    Text("1-5")
+                        .font(.system(size: 11, weight: .black, design: .rounded))
+                }
+                .foregroundStyle(session.fingeringEnabled ? .white : Candy.ink.opacity(0.55))
+                .padding(.horizontal, 9)
+                .padding(.vertical, 6)
+                .background(Capsule().fill(session.fingeringEnabled ? Candy.mint : .white))
+                .overlay(Capsule().stroke(Candy.ink, lineWidth: 2))
+                .opacity(session.canShowFingering ? 1 : 0.35)
+            }
+            .buttonStyle(.plain)
+            .disabled(!session.canShowFingering)
+        }
+    }
+
+    private func speedChip(_ value: Double) -> some View {
+        let active = abs(session.playbackSpeed - value) < 0.01
+        // 0.5 → "½", 0.75 → "¾", 1.0 → "1"
+        let label: String = {
+            switch value {
+            case 0.5:  return "½×"
+            case 0.75: return "¾×"
+            default:   return "1×"
+            }
+        }()
+        return Button {
+            session.playbackSpeed = value
+        } label: {
+            Text(label)
+                .font(.candy(11, .black))
+                .foregroundStyle(active ? .white : Candy.ink.opacity(0.6))
+                .frame(minWidth: 30)
+                .padding(.vertical, 3)
+                .background(Capsule().fill(active ? Candy.peach : .clear))
+        }
+        .buttonStyle(.plain)
+    }
+
     private var footerBar: some View {
         HStack(spacing: 10) {
             if isReady {
@@ -626,6 +707,7 @@ struct HUDOverlay: View {
                            value: "\(session.perfectCount) / \(session.goodCount) / \(session.missCount)",
                            tint: Candy.cream)
                 tempoControls
+                practiceControls
             }
             Spacer()
             if mode == .arReal {

@@ -261,6 +261,217 @@ enum SongLibrary {
         ]
     )
 
+    /// 生日快乐：单声部简化版（不带和弦/伴奏，纯主旋律）。
+    /// MIDI 解析版的 happy_birthday.mid 因为含右手伴奏过于密集，demo 中切到这版。
+    /// 标准 G 大调主旋律，但把第 3 句的高 G5 大跳改成 E5——保留歌曲轮廓，
+    /// 7 个白键内全部可达，整曲都是 1 拍以上，对初学者真正友好。
+    static let happyBirthdaySimple = Song(
+        title: "生日快乐",
+        subtitle: "Happy Birthday to You",
+        difficulty: .easy,
+        bpm: 100,
+        timeSignature: .fourFour,
+        lanes: [67, 69, 71, 72, 74, 76, 77],   // G A B C5 D5 E5 F5（去掉 G5 大跳）
+        pattern: [
+            // 句 1：Happy birthday to you   G G A G C B —
+            .init(pitch: 67, duration: 1), .init(pitch: 67, duration: 1),
+            .init(pitch: 69, duration: 1), .init(pitch: 67, duration: 1),
+            .init(pitch: 72, duration: 1), .init(pitch: 71, duration: 3),
+            // 句 2：Happy birthday to you   G G A G D C —
+            .init(pitch: 67, duration: 1), .init(pitch: 67, duration: 1),
+            .init(pitch: 69, duration: 1), .init(pitch: 67, duration: 1),
+            .init(pitch: 74, duration: 1), .init(pitch: 72, duration: 3),
+            // 句 3（简化）：G G E5 E C B A    —— 原曲此处是 G5，改回 E5 避免大跳
+            .init(pitch: 67, duration: 1), .init(pitch: 67, duration: 1),
+            .init(pitch: 76, duration: 1), .init(pitch: 76, duration: 1),
+            .init(pitch: 72, duration: 1), .init(pitch: 71, duration: 1),
+            .init(pitch: 69, duration: 2),
+            // 句 4：F F E C D C —
+            .init(pitch: 77, duration: 1), .init(pitch: 77, duration: 1),
+            .init(pitch: 76, duration: 1), .init(pitch: 72, duration: 1),
+            .init(pitch: 74, duration: 1), .init(pitch: 72, duration: 3)
+        ]
+    )
+
+    /// 两只老虎 / Frère Jacques：经典轮唱儿歌。
+    /// 把原曲尾句的 G3（低 G，琴体最左端）改成 G4（中音 G），让所有音都集中在
+    /// 中央 C 上方的一个八度内——5 个相邻白键，零跨手。
+    static let frereJacques = Song(
+        title: "两只老虎",
+        subtitle: "Frère Jacques",
+        difficulty: .easy,
+        bpm: 110,
+        timeSignature: .fourFour,
+        lanes: [60, 62, 64, 65, 67, 69],   // C D E F G A（已去掉低 G3）
+        pattern: [
+            // 句 1（两只老虎 两只老虎）：C D E C / C D E C
+            .init(pitch: 60, duration: 1), .init(pitch: 62, duration: 1),
+            .init(pitch: 64, duration: 1), .init(pitch: 60, duration: 1),
+            .init(pitch: 60, duration: 1), .init(pitch: 62, duration: 1),
+            .init(pitch: 64, duration: 1), .init(pitch: 60, duration: 1),
+            // 句 2（跑得快 跑得快）：E F G — / E F G —
+            .init(pitch: 64, duration: 1), .init(pitch: 65, duration: 1),
+            .init(pitch: 67, duration: 2),
+            .init(pitch: 64, duration: 1), .init(pitch: 65, duration: 1),
+            .init(pitch: 67, duration: 2),
+            // 句 3（一只没有耳朵 一只没有尾巴）：G A G F E C / 重复
+            //   —— 把原 0.5/0.5 八分简化为 1/1 四分，节奏更稳
+            .init(pitch: 67, duration: 1), .init(pitch: 69, duration: 1),
+            .init(pitch: 67, duration: 1), .init(pitch: 65, duration: 1),
+            .init(pitch: 64, duration: 1), .init(pitch: 60, duration: 1),
+            .init(pitch: 67, duration: 1), .init(pitch: 69, duration: 1),
+            .init(pitch: 67, duration: 1), .init(pitch: 65, duration: 1),
+            .init(pitch: 64, duration: 1), .init(pitch: 60, duration: 1),
+            // 句 4（真奇怪 真奇怪）：C G C / C G C    —— G 改为中音 G4
+            .init(pitch: 60, duration: 1), .init(pitch: 67, duration: 1),
+            .init(pitch: 60, duration: 2),
+            .init(pitch: 60, duration: 1), .init(pitch: 67, duration: 1),
+            .init(pitch: 60, duration: 4)
+        ]
+    )
+
+    /// 粉刷匠：经典中文儿歌。只用 5 个白键（C D E F G）。
+    /// 节奏简化：去掉原版的附点 / 八分组合，统一为四分音符，便于初学者按拍。
+    static let painter = Song(
+        title: "粉刷匠",
+        subtitle: "The Little Painter · 儿歌",
+        difficulty: .easy,
+        bpm: 105,
+        timeSignature: .fourFour,
+        lanes: [60, 62, 64, 65, 67],   // C D E F G
+        pattern: [
+            // 句 1（我是一个粉刷匠 粉刷本领强）：C C C E - D D D F -
+            .init(pitch: 60, duration: 1), .init(pitch: 60, duration: 1),
+            .init(pitch: 60, duration: 1), .init(pitch: 64, duration: 1),
+            .init(pitch: 62, duration: 1), .init(pitch: 62, duration: 1),
+            .init(pitch: 62, duration: 1), .init(pitch: 65, duration: 1),
+            // 句 2（我要把那新房子 刷得很漂亮）：E F G G
+            .init(pitch: 64, duration: 1), .init(pitch: 65, duration: 1),
+            .init(pitch: 67, duration: 1), .init(pitch: 67, duration: 1),
+            // 句 3（反复）
+            .init(pitch: 60, duration: 1), .init(pitch: 60, duration: 1),
+            .init(pitch: 60, duration: 1), .init(pitch: 64, duration: 1),
+            .init(pitch: 62, duration: 1), .init(pitch: 62, duration: 1),
+            .init(pitch: 62, duration: 1), .init(pitch: 65, duration: 1),
+            // 收：G F E D C —
+            .init(pitch: 67, duration: 1), .init(pitch: 65, duration: 1),
+            .init(pitch: 64, duration: 1), .init(pitch: 62, duration: 1),
+            .init(pitch: 60, duration: 4)
+        ]
+    )
+
+    /// Au Clair de la Lune（月光下）：18 世纪法国童谣，公有领域。
+    /// 全曲只用 3 个白键（C D E），是曲库里入门门槛最低的曲目——非常适合
+    /// 在 demo 录视频里展示"VLM 一次校准 + 单调旋律 100% 通过"。
+    static let auClairDeLaLune = Song(
+        title: "月光下",
+        subtitle: "Au Clair de la Lune · 法国童谣",
+        difficulty: .easy,
+        bpm: 96,
+        timeSignature: .fourFour,
+        lanes: [60, 62, 64],   // C D E
+        pattern: [
+            // 句 1：C C C D E - D -
+            .init(pitch: 60, duration: 1), .init(pitch: 60, duration: 1),
+            .init(pitch: 60, duration: 1), .init(pitch: 62, duration: 1),
+            .init(pitch: 64, duration: 2), .init(pitch: 62, duration: 2),
+            // 句 2：C E D D C —
+            .init(pitch: 60, duration: 1), .init(pitch: 64, duration: 1),
+            .init(pitch: 62, duration: 1), .init(pitch: 62, duration: 1),
+            .init(pitch: 60, duration: 4),
+            // 句 3：反复
+            .init(pitch: 60, duration: 1), .init(pitch: 60, duration: 1),
+            .init(pitch: 60, duration: 1), .init(pitch: 62, duration: 1),
+            .init(pitch: 64, duration: 2), .init(pitch: 62, duration: 2),
+            // 句 4：C E D D C —
+            .init(pitch: 60, duration: 1), .init(pitch: 64, duration: 1),
+            .init(pitch: 62, duration: 1), .init(pitch: 62, duration: 1),
+            .init(pitch: 60, duration: 4)
+        ]
+    )
+
+    /// 王老先生有块地（Old MacDonald Had a Farm）：英美传统儿歌，公有领域。
+    /// 5 个白键 + 「EIEIO」段重复，适合录 30 秒短视频。
+    static let oldMacDonald = Song(
+        title: "王老先生有块地",
+        subtitle: "Old MacDonald Had a Farm",
+        difficulty: .easy,
+        bpm: 115,
+        timeSignature: .fourFour,
+        lanes: [60, 62, 64, 67, 69],   // C D E G A
+        pattern: [
+            // 句 1（Old MacDonald had a farm）：C C C G A A G —
+            .init(pitch: 60, duration: 1), .init(pitch: 60, duration: 1),
+            .init(pitch: 60, duration: 1), .init(pitch: 67, duration: 1),
+            .init(pitch: 69, duration: 1), .init(pitch: 69, duration: 1),
+            .init(pitch: 67, duration: 2),
+            // 句 2（E-I-E-I-O）：E E D D C —
+            .init(pitch: 64, duration: 1), .init(pitch: 64, duration: 1),
+            .init(pitch: 62, duration: 1), .init(pitch: 62, duration: 1),
+            .init(pitch: 60, duration: 4),
+            // 句 3（And on his farm he had a duck）：C C C G A A G —
+            .init(pitch: 60, duration: 1), .init(pitch: 60, duration: 1),
+            .init(pitch: 60, duration: 1), .init(pitch: 67, duration: 1),
+            .init(pitch: 69, duration: 1), .init(pitch: 69, duration: 1),
+            .init(pitch: 67, duration: 2),
+            // 句 4（E-I-E-I-O）：E E D D C —
+            .init(pitch: 64, duration: 1), .init(pitch: 64, duration: 1),
+            .init(pitch: 62, duration: 1), .init(pitch: 62, duration: 1),
+            .init(pitch: 60, duration: 4),
+            // 句 5（With a quack quack here, a quack quack there）：G G C C A A G —
+            .init(pitch: 67, duration: 1), .init(pitch: 67, duration: 1),
+            .init(pitch: 60, duration: 1), .init(pitch: 60, duration: 1),
+            .init(pitch: 69, duration: 1), .init(pitch: 69, duration: 1),
+            .init(pitch: 67, duration: 2),
+            // 句 6（everywhere a quack quack）：G G G G C C C —
+            .init(pitch: 67, duration: 1), .init(pitch: 67, duration: 1),
+            .init(pitch: 67, duration: 1), .init(pitch: 67, duration: 1),
+            .init(pitch: 60, duration: 1), .init(pitch: 60, duration: 1),
+            .init(pitch: 60, duration: 2),
+            // 收：E E D D C —
+            .init(pitch: 64, duration: 1), .init(pitch: 64, duration: 1),
+            .init(pitch: 62, duration: 1), .init(pitch: 62, duration: 1),
+            .init(pitch: 60, duration: 4)
+        ]
+    )
+
+    /// Oh When the Saints Go Marching In：美国南方福音 / 爵士传统曲目，公有领域。
+    /// 5 个白键，节奏带切分感比纯 quarter-note 儿歌更"上口"，适合 demo 收尾。
+    static let saintsMarching = Song(
+        title: "圣徒进行曲",
+        subtitle: "Oh When the Saints Go Marching In",
+        difficulty: .easy,
+        bpm: 120,
+        timeSignature: .fourFour,
+        lanes: [60, 62, 64, 65, 67],   // C D E F G
+        pattern: [
+            // 句 1（Oh when the saints）：C E F G —
+            .init(pitch: 60, duration: 1), .init(pitch: 64, duration: 1),
+            .init(pitch: 65, duration: 1), .init(pitch: 67, duration: 3),
+            // 句 2（Oh when the saints）：C E F G —
+            .init(pitch: 60, duration: 1), .init(pitch: 64, duration: 1),
+            .init(pitch: 65, duration: 1), .init(pitch: 67, duration: 3),
+            // 句 3（Oh when the saints go marching in）：C E F G E C E D
+            .init(pitch: 60, duration: 1), .init(pitch: 64, duration: 1),
+            .init(pitch: 65, duration: 1), .init(pitch: 67, duration: 1),
+            .init(pitch: 64, duration: 1), .init(pitch: 60, duration: 1),
+            .init(pitch: 64, duration: 1), .init(pitch: 62, duration: 1),
+            // 句 4（we are waiting）：C — C D E E D —
+            .init(pitch: 60, duration: 2),
+            .init(pitch: 60, duration: 1), .init(pitch: 62, duration: 1),
+            .init(pitch: 64, duration: 2), .init(pitch: 62, duration: 2),
+            // 句 5（in that number）：C E E D C — — —
+            .init(pitch: 60, duration: 1), .init(pitch: 64, duration: 1),
+            .init(pitch: 64, duration: 1), .init(pitch: 62, duration: 1),
+            .init(pitch: 60, duration: 4),
+            // 句 6（finale）：E F G — F E D C —
+            .init(pitch: 64, duration: 1), .init(pitch: 65, duration: 1),
+            .init(pitch: 67, duration: 2),
+            .init(pitch: 65, duration: 1), .init(pitch: 64, duration: 1),
+            .init(pitch: 62, duration: 1), .init(pitch: 60, duration: 4)
+        ]
+    )
+
     // MARK: - 高难度
 
     /// 献给爱丽丝：完整 A-B-A 三段（约 32 小节）。
@@ -396,7 +607,7 @@ enum SongLibrary {
         ]
     )
 
-    static let all: [Song] = [twinkle, maryLamb, jingleBells, odeToJoy, furElise, canonInD]
+    static let all: [Song] = [twinkle, maryLamb, jingleBells, happyBirthdaySimple, frereJacques, painter, auClairDeLaLune, oldMacDonald, saintsMarching, odeToJoy, furElise, canonInD]
 }
 
 extension TimeSignature {
