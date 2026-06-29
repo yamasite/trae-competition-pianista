@@ -151,7 +151,10 @@ struct ContentView: View {
                 session.pauseChartClock()
             }
         }
-        .onChange(of: mode) { _, newMode in
+        .onChange(of: mode, initial: true) { _, newMode in
+            // AR 实景：玩家弹真琴（自带声音），合成器静音；模拟模式：合成器负责发声。
+            // 用 initial: true 确保首次进入 practicing 层就生效，不必等切换。
+            session.soundEnabled = (newMode != .arReal)
             switch newMode {
             case .arReal:
                 if case .ready = calibration.phase {
